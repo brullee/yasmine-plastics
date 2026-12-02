@@ -1,6 +1,8 @@
 import sharp from 'sharp'
 import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
+import * as Sentry from '@sentry/nextjs'
 import type { BasePayload } from 'payload'
+import { mediaKey, mediaURL, type StoredMedia } from '@/lib/media-storage'
 
 const TARGET_SIZE     = 1400
 const FILL_STANDARD   = 0.65
@@ -32,12 +34,16 @@ async function removeBackground(imageUrl: string): Promise<Buffer | null> {
     })
     console.log(`[image-normalize] Modal responded: ${res.status}`)
     if (!res.ok) {
-      console.error(`[image-normalize] Modal error body: ${await res.text()}`)
+      const body = await res.text()
+      console.error(`[image-normalize] Modal error body: ${body}`)
+      // Normalizing goes on without it, so this is the only trace the admin won't see.
+      Sentry.captureMessage(`Background removal failed: ${res.status} ${body.slice(0, 200)}`, { level: 'error', extra: { imageUrl } })
       return null
     }
     return Buffer.from(await res.arrayBuffer())
   } catch (err) {
     console.error('[image-normalize] Modal fetch error:', err)
+    Sentry.captureException(err, { extra: { imageUrl } })
     return null
   }
 }
@@ -102,30 +108,32 @@ async function normalizeBuffer(input: Buffer, format: OutputFormat, gentle = fal
     .toBuffer()
 }
 
-export async function normalizeMediaAfterUpload(
-  filename: string,
-  docId: number | string,
-  payload: BasePayload,
-  processingMode: 'standard' | 'gentle' | 'wide' = 'standard',
-) {
+export type ProcessingMode = 'standard' | 'gentle' | 'wide'
+
+export type NormalizableMedia = StoredMedia & {
+  id: number | string
+  processingMode?: ProcessingMode | null
+}
+
+export async function normalizeMediaAfterUpload(media: NormalizableMedia, payload: BasePayload) {
+  const { filename, id: docId } = media
+  const processingMode = media.processingMode ?? 'standard'
+  const key = mediaKey(media)
   const gentle = processingMode !== 'standard'
   const fillPercent = processingMode === 'gentle' ? FILL_SPACIOUS : processingMode === 'wide' ? FILL_TINY : FILL_STANDARD
-  console.log(`[image-normalize] START ${filename} [${processingMode}]`)
+  console.log(`[image-normalize] START ${key} [${processingMode}]`)
 
   const s3     = s3Client()
   const bucket = process.env.R2_BUCKET ?? ''
 
-  const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: filename }))
+  const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
   const chunks: Buffer[] = []
   for await (const chunk of res.Body as AsyncIterable<Uint8Array>) {
     chunks.push(Buffer.from(chunk))
   }
   let imageBuffer: Buffer = Buffer.concat(chunks)
 
-  // Matches generateFileURL in payload.config.ts — without this, a filename containing
-  // e.g. '#' truncates the URL, and the Modal fetch below silently 404s (caught, treated
-  // as "no background to remove" with no error surfaced to the admin).
-  const imageUrl = `${process.env.R2_PUBLIC_URL ?? ''}/${encodeURIComponent(filename)}`
+  const imageUrl = mediaURL(key)
   const t0 = Date.now()
   const bgRemoved = await removeBackground(imageUrl)
   if (bgRemoved) {
@@ -141,7 +149,7 @@ export async function normalizeMediaAfterUpload(
 
   await s3.send(new PutObjectCommand({
     Bucket:      bucket,
-    Key:         filename,
+    Key:         key,
     Body:        normalized,
     ContentType: `image/${format}`,
   }))
@@ -162,5 +170,5 @@ export async function normalizeMediaAfterUpload(
     }).catch(err => console.error('[image-normalize] Cache purge failed:', err))
   }
 
-  console.log(`[image-normalize] DONE ${filename}`)
+  console.log(`[image-normalize] DONE ${key}`)
 }

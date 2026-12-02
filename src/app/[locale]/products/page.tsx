@@ -5,7 +5,7 @@ import { Suspense } from 'react'
 import { getTranslations, setRequestLocale } from 'next-intl/server'
 import { getProducts, getCategories } from '@/lib/payload-data'
 import { ProductsPageClient } from './_components/ProductsPageClient'
-import { pageAlternates, localeUrl, brandName } from '@/lib/seo'
+import { pageAlternates, localeUrl, brandName, defaultShareImage } from '@/lib/seo'
 import type { Locale } from '@/types'
 
 interface Props {
@@ -25,6 +25,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       title,
       description,
       url: localeUrl(locale, '/products'),
+      images: [defaultShareImage(locale)],
       type: 'website',
       siteName: brandName(locale),
     },

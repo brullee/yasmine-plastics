@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  // CLAUDE.md already points agents at the bundled docs; stop next dev writing AGENTS.md.
+  agentRules: false,
   async headers() {
     const csp = [
       "default-src 'self'",

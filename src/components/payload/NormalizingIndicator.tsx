@@ -26,6 +26,7 @@ export function NormalizingIndicator() {
     (width !== 1400 || height !== 1400)
 
   const [done, setDone] = useState(false)
+  const [timedOut, setTimedOut] = useState(false)
   const [warmingUp, setWarmingUp] = useState(false)
   const [shouldReload, setShouldReload] = useState(false)
 
@@ -69,7 +70,10 @@ export function NormalizingIndicator() {
       }
     }, 3000)
 
-    const timeout = setTimeout(() => clearInterval(interval), 3 * 60 * 1000)
+    const timeout = setTimeout(() => {
+      clearInterval(interval)
+      setTimedOut(true)
+    }, 3 * 60 * 1000)
 
     return () => {
       clearInterval(interval)
@@ -80,7 +84,7 @@ export function NormalizingIndicator() {
   if (!isPending) return null
 
   return (
-    <div style={{
+    <div data-testid="normalizing-indicator" style={{
       padding: '8px 12px',
       marginBottom: '1rem',
       background: 'var(--theme-elevation-100)',
@@ -94,14 +98,16 @@ export function NormalizingIndicator() {
     }}>
       <span style={{
         width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-        background: done ? 'var(--theme-success-500)' : 'var(--theme-warning-500, #f59e0b)',
-        animation: done ? 'none' : 'pulse 1.4s ease-in-out infinite',
+        background: done ? 'var(--theme-success-500)' : timedOut ? 'var(--theme-error-500)' : 'var(--theme-warning-500, #f59e0b)',
+        animation: done || timedOut ? 'none' : 'pulse 1.4s ease-in-out infinite',
       }} />
       {done
         ? 'Normalization complete. Reloading...'
-        : warmingUp
-          ? 'Background removal is warming up. Processing may take approx. 20 seconds. You can leave this page.'
-          : 'Processing image in background. You can leave this page.'}
+        : timedOut
+          ? 'Processing did not finish. The original image was kept. Try uploading it again; the error was reported.'
+          : warmingUp
+            ? 'Background removal is warming up. Processing may take approx. 20 seconds. You can leave this page.'
+            : 'Processing image in background. You can leave this page.'}
       <style>{`@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }`}</style>
     </div>
   )

@@ -20,3 +20,9 @@ export function pageAlternates(locale: string, path: string) {
     },
   }
 }
+
+// A page's own openGraph replaces the layout's, image included, so pages without a
+// share image of their own add this one back.
+export function defaultShareImage(locale: string) {
+  return localeUrl(locale, '/opengraph-image')
+}
