@@ -1,3 +1,4 @@
+import * as Sentry from '@sentry/nextjs'
 import { after } from 'next/server'
 import type { CollectionConfig } from 'payload'
 import { normalizeMediaAfterUpload } from '@/lib/image-normalize'
@@ -27,13 +28,14 @@ export const Media: CollectionConfig = {
 
         if (!isCreate && !isFileReplacement) return
 
-        const { filename, id, processingMode } = doc
         const { payload } = req
         after(async () => {
           try {
-            await normalizeMediaAfterUpload(filename, id, payload, processingMode ?? 'standard')
+            await normalizeMediaAfterUpload(doc, payload)
           } catch (err) {
+            // Runs after the response, so nothing reaches the admin; Sentry is where it shows up.
             console.error('[image-normalize] Failed:', err)
+            Sentry.captureException(err, { extra: { mediaId: doc.id, filename: doc.filename, objectKey: doc._objectKey } })
           }
         })
       },
