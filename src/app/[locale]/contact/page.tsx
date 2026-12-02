@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { getTranslations } from 'next-intl/server'
 import { company } from '@/data/company'
 import { ContactForm } from './_components/ContactForm'
-import { pageAlternates, localeUrl, BASE_URL, brandName } from '@/lib/seo'
+import { pageAlternates, localeUrl, BASE_URL, brandName, defaultShareImage } from '@/lib/seo'
 import type { Locale } from '@/types'
 
 interface Props {
@@ -22,6 +22,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       title,
       description,
       url: localeUrl(locale, '/contact'),
+      images: [defaultShareImage(locale)],
       type: 'website',
       siteName: brandName(locale),
     },

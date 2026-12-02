@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { getTranslations } from 'next-intl/server'
-import { pageAlternates, localeUrl, brandName } from '@/lib/seo'
+import { pageAlternates, localeUrl, brandName, defaultShareImage } from '@/lib/seo'
 import type { Locale } from '@/types'
 
 export async function generateMetadata({
@@ -20,6 +20,7 @@ export async function generateMetadata({
       title,
       description,
       url: localeUrl(locale, '/privacy'),
+      images: [defaultShareImage(locale)],
       type: 'website',
       siteName: brandName(locale),
     },
