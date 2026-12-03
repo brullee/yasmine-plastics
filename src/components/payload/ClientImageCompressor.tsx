@@ -170,8 +170,27 @@ function createProgressOverlay(total: number, onCancel: () => void) {
 }
 
 const compressing = new WeakSet<HTMLInputElement>()
+const ourDrops = new WeakSet<Event>()
 
-async function dispatchCompressed(input: HTMLInputElement, files: File[]) {
+type Target = { input: HTMLInputElement } | { dropzone: HTMLElement }
+
+function deliver(target: Target, files: File[]) {
+  const dt = new DataTransfer()
+  files.forEach(f => dt.items.add(f))
+  if ('input' in target) {
+    target.input.files = dt.files
+    compressing.add(target.input)
+    target.input.dispatchEvent(new Event('change', { bubbles: true }))
+    compressing.delete(target.input)
+  } else {
+    // Payload's Dropzone reads files from a drop event; dropzones in relationship fields have no <input>.
+    const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
+    ourDrops.add(drop)
+    target.dropzone.dispatchEvent(drop)
+  }
+}
+
+async function dispatchCompressed(target: Target, files: File[]) {
   // Payload's AddFilesView unmounts its <input> the moment the first file lands
   // (DrawerContent flips to AddingFilesView). One-at-a-time dispatches after
   // that hit a detached node and are silently lost. We must dispatch everything
@@ -204,7 +223,7 @@ async function dispatchCompressed(input: HTMLInputElement, files: File[]) {
 
   if (valid.length === 0) {
     alert('All images are too large after compression. Maximum is 10MB.')
-    input.value = ''
+    if ('input' in target) target.input.value = ''
     return
   }
 
@@ -213,15 +232,39 @@ async function dispatchCompressed(input: HTMLInputElement, files: File[]) {
   }
 
   try {
-    const dt = new DataTransfer()
-    valid.forEach(f => dt.items.add(f))
-    input.files = dt.files
-    compressing.add(input)
-    input.dispatchEvent(new Event('change', { bubbles: true }))
-    compressing.delete(input)
+    deliver(target, valid)
   } catch (err) {
     console.error('[upload] Dispatch failed:', err)
   }
+}
+
+function isVisible(el: HTMLElement) {
+  return el.getClientRects().length > 0
+}
+
+// The dropzone under the pointer, else the last visible one: drawers render after the
+// page in the DOM, so an open upload drawer wins over the document form behind it.
+function findDropzone(from: EventTarget | null): HTMLElement | null {
+  const own = from instanceof Element ? from.closest<HTMLElement>('.dropzone') : null
+  if (own) return own
+  const visible = Array.from(document.querySelectorAll<HTMLElement>('.dropzone')).filter(isVisible)
+  return visible.at(-1) ?? null
+}
+
+function targetFor(dropzone: HTMLElement): Target {
+  const input = dropzone.querySelector<HTMLInputElement>('input[type="file"]')
+  return input ? { input } : { dropzone }
+}
+
+function imagesOf(list: FileList | undefined | null) {
+  return Array.from(list ?? []).filter(f => f.type.startsWith('image/'))
+}
+
+function isTextEditable(el: EventTarget | null) {
+  if (!(el instanceof HTMLElement)) return false
+  if (el.isContentEditable) return true
+  if (el instanceof HTMLTextAreaElement) return true
+  return el instanceof HTMLInputElement && el.type !== 'file' && el.type !== 'button'
 }
 
 async function interceptChange(e: Event) {
@@ -233,46 +276,68 @@ async function interceptChange(e: Event) {
     if (!files.length) return
     e.stopImmediatePropagation()
     maybeFlagWarmup()
-    await dispatchCompressed(input, files)
+    await dispatchCompressed({ input }, files)
   } catch (err) {
     console.error('[upload] interceptChange error:', err)
   }
 }
 
+// Without this the browser opens a file dropped beside the small dropzone box.
+function allowDropAnywhere(e: DragEvent) {
+  if (!e.dataTransfer?.types.includes('Files')) return
+  if (!findDropzone(e.target)) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'copy'
+}
+
 async function interceptDrop(e: DragEvent) {
   try {
-    const dropzone = (e.target as HTMLElement | null)?.closest?.('.dropzone')
-    if (!dropzone) return
-    const files = Array.from(e.dataTransfer?.files ?? []).filter(f => f.type.startsWith('image/'))
+    if (ourDrops.has(e)) return
+    const files = imagesOf(e.dataTransfer?.files)
     if (!files.length) return
-    const input = dropzone.querySelector<HTMLInputElement>('input[type="file"]')
-    if (!input) return
+    const dropzone = findDropzone(e.target)
+    if (!dropzone) return
     e.stopImmediatePropagation()
     e.preventDefault()
     maybeFlagWarmup()
-    await dispatchCompressed(input, files)
+    await dispatchCompressed(targetFor(dropzone), files)
   } catch (err) {
     console.error('[upload] interceptDrop error:', err)
   }
 }
 
+// Payload listens for paste on the dropzone itself, which a plain div never gets
+// unless something inside it has focus, so Ctrl+V usually did nothing.
+async function interceptPaste(e: ClipboardEvent) {
+  try {
+    const files = imagesOf(e.clipboardData?.files)
+    if (!files.length) return
+    const own = e.target instanceof Element ? e.target.closest('.dropzone') : null
+    if (!own && isTextEditable(e.target)) return
+    const dropzone = findDropzone(e.target)
+    if (!dropzone) return
+    e.stopImmediatePropagation()
+    e.preventDefault()
+    maybeFlagWarmup()
+    await dispatchCompressed(targetFor(dropzone), files)
+  } catch (err) {
+    console.error('[upload] interceptPaste error:', err)
+  }
+}
+
 export function ClientImageCompressorProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
-    // Capture-phase listeners on `document` itself, rather than on each dropzone/input
-    // element directly. Payload's own Dropzone component attaches its native `drop`
-    // listener straight onto the same dropzone <div> we used to target — and when two
-    // listeners sit on the exact same element, the capture flag doesn't decide order,
-    // they fire in registration order. Whichever of our effect vs. Payload's attached
-    // first won the race, which is what let raw (uncompressed) drops slip through
-    // intermittently. A capture listener on `document` (an ancestor of every dropzone)
-    // always fires before any listener on a descendant target, drop or change, no
-    // matter which one mounts first — and it also covers drawers that don't exist yet
-    // at mount, so no MutationObserver rescan is needed either.
+    // Capture listeners on document run before Payload's own listeners on each dropzone,
+    // whichever mounted first, and also cover drawers opened later.
     document.addEventListener('change', interceptChange, { capture: true })
+    document.addEventListener('dragover', allowDropAnywhere, { capture: true })
     document.addEventListener('drop', interceptDrop, { capture: true })
+    document.addEventListener('paste', interceptPaste, { capture: true })
     return () => {
       document.removeEventListener('change', interceptChange, { capture: true })
+      document.removeEventListener('dragover', allowDropAnywhere, { capture: true })
       document.removeEventListener('drop', interceptDrop, { capture: true })
+      document.removeEventListener('paste', interceptPaste, { capture: true })
     }
   }, [])
 
